@@ -1,0 +1,75 @@
+{
+  "name": "opencode-models-provider",
+  "displayName": "opencode Models Provider",
+  "description": "Your opencode models, in Copilot Chat. Reads your existing opencode config, so there are no keys or endpoints to enter again.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "type": "commonjs",
+  "private": true,
+  "engines": {
+    "vscode": "^1.140.0",
+    "node": ">=20"
+  },
+  "categories": [
+    "AI"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "enabledApiProposals": [
+    "chatInputNotification",
+    "languageModelThinkingPart"
+  ],
+  "capabilities": {
+    "agentsWindow": {
+      "supported": true
+    }
+  },
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "opencodeModelsProvider.refresh",
+        "title": "Refresh Models",
+        "category": "opencode"
+      },
+      {
+        "command": "opencodeModelsProvider.restartServer",
+        "title": "Restart Server",
+        "category": "opencode"
+      }
+    ],
+    "languageModelChatProviders": [
+      {
+        "vendor": "opencode-models-provider",
+        "displayName": "opencode",
+        "managementCommand": "opencodeModelsProvider.refresh"
+      }
+    ]
+  },
+  "scripts": {
+    "paths": "bun scripts/paths.mjs",
+    "build": "bun run paths && bun scripts/build.mjs",
+    "typecheck": "bun run paths && tsc -p . --noEmit",
+    "smoke": "bun run paths && bun --preload ./smoke/preload.ts ./smoke/entry.ts",
+    "test": "bun run build && vscode-test",
+    "package": "bun run build && vsce package --allow-missing-repository"
+  },
+  "dependencies": {
+    "effect": "4.0.0-beta.83",
+    "jsonc-parser": "^3.3.1"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^24.0.0",
+    "@types/vscode": "1.140.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.0.0",
+    "typescript": "^7.0.2"
+  },
+  "trustedDependencies": [
+    "@vscode/vsce-sign"
+  ]
+}
