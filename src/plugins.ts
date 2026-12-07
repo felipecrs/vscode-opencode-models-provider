@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import type * as vscode from "vscode"
 import type { OpenCodeModelInfo, ServerConfig } from "./discovery"
+import { sessionIdFor } from "./request"
 
 type Hook = (input: any, output: any) => Promise<void> | void
 type Hooks = Record<string, unknown>
@@ -67,6 +67,7 @@ export class ChatHooks {
   private constructor(
     private readonly hooks: readonly Hooks[],
     private readonly log: (message: string) => void,
+    private readonly version?: string,
   ) {}
 
   /**
@@ -78,15 +79,14 @@ export class ChatHooks {
     allow: (file: string) => boolean = () => true,
     log: (message: string) => void = () => {},
   ): Promise<ChatHooks> {
-    const response = await fetch(`${server.url.replace(/\/+$/, "")}/config`, {
-      headers: {
-        Accept: "application/json",
-        ...(server.password !== "" && {
-          Authorization: `Basic ${Buffer.from(`opencode:${server.password}`).toString("base64")}`,
-        }),
-      },
-      signal: AbortSignal.timeout(10_000),
-    })
+    const base = server.url.replace(/\/+$/, "")
+    const auth = {
+      Accept: "application/json",
+      ...(server.password !== "" && {
+        Authorization: `Basic ${Buffer.from(`opencode:${server.password}`).toString("base64")}`,
+      }),
+    }
+    const response = await fetch(`${base}/config`, { headers: auth, signal: AbortSignal.timeout(10_000) })
     if (!response.ok) throw new Error(`opencode server responded with HTTP ${response.status}`)
     const config: unknown = await response.json()
     const entries: unknown[] = isRecord(config) && Array.isArray(config.plugin) ? config.plugin : []
@@ -104,7 +104,12 @@ export class ChatHooks {
         })
       }),
     )
-    return new ChatHooks(loaded.flat(), log)
+    // The version feeds the User-Agent opencode itself sends.
+    const version = await fetch(`${base}/global/health`, { headers: auth, signal: AbortSignal.timeout(10_000) })
+      .then((health) => health.json() as Promise<{ version?: unknown }>)
+      .then((body) => (typeof body.version === "string" ? body.version : undefined))
+      .catch(() => undefined)
+    return new ChatHooks(loaded.flat(), log, version)
   }
 
   private async trigger<T>(name: string, input: unknown, output: T): Promise<T> {
@@ -128,12 +133,7 @@ export class ChatHooks {
     sampling: Record<string, number | undefined> = {},
   ): Promise<HookExtras> {
     const ref = model.opencode
-    // VS Code gives providers no chat id. The first message alone is usually
-    // the shared instructions prompt, so the first two identify a conversation.
-    const text = (message: vscode.LanguageModelChatRequestMessage): string =>
-      message.content.map((part: unknown) => (isRecord(part) && "value" in part ? String(part.value) : "")).join("")
-    const first = messages.slice(0, 2).map(text).join("\n")
-    const sessionID = `ses_${createHash("sha256").update(first).digest("hex").slice(0, 26)}`
+    const sessionID = sessionIdFor(messages)
     const input = {
       sessionID,
       agent: "build",
@@ -160,6 +160,16 @@ export class ChatHooks {
       Object.entries(headers.headers).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
     )
     const { temperature, topP, topK, maxOutputTokens } = params
-    return { options: params.options, headers: stringHeaders, generation: { temperature, topP, topK, maxOutputTokens } }
+    // The headers opencode's session runtime sends on every request: session
+    // affinity keeps a conversation on one backend, which prompt caching needs.
+    const merged = {
+      "x-opencode-session-id": sessionID,
+      "x-session-affinity": sessionID,
+      "X-Session-Id": sessionID,
+      ...(this.version !== undefined && { "User-Agent": `opencode/${this.version}` }),
+      ...ref.headers,
+      ...stringHeaders,
+    }
+    return { options: params.options, headers: merged, generation: { temperature, topP, topK, maxOutputTokens } }
   }
 }

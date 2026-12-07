@@ -105,6 +105,8 @@ const streamResponse = (
               {
                 prompt_tokens: event.usage.inputTokens,
                 completion_tokens: event.usage.outputTokens,
+                total_tokens: event.usage.totalTokens,
+                prompt_tokens_details: { cached_tokens: event.usage.cacheReadInputTokens },
                 completion_tokens_details: { reasoning_tokens: event.usage.reasoningTokens },
               },
               "usage",

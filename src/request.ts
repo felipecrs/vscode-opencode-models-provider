@@ -18,6 +18,7 @@ import * as XAI from "@opencode-ai/llm/providers/xai"
 import { Auth } from "@opencode-ai/llm/route"
 import type { OpenCodeModelInfo, OpenCodeModelRef } from "./discovery"
 import type { OAuthOverrides } from "./oauth"
+import { createHash } from "node:crypto"
 import type { HookExtras } from "./plugins"
 
 const isRecord = (value: unknown): value is Record<string, any> =>
@@ -83,6 +84,17 @@ const tools = (input: readonly vscode.LanguageModelChatTool[] | undefined) =>
       inputSchema: jsonSchema(tool.inputSchema),
     }),
   )
+
+/**
+ * VS Code gives providers no chat id. The first message alone is usually the
+ * shared instructions prompt, so the first two identify a conversation.
+ */
+export function sessionIdFor(messages: readonly vscode.LanguageModelChatRequestMessage[]): string {
+  const text = (message: vscode.LanguageModelChatRequestMessage): string =>
+    message.content.map((part: unknown) => (isRecord(part) && "value" in part ? String(part.value) : "")).join("")
+  const digest = createHash("sha256").update(messages.slice(0, 2).map(text).join("\n")).digest("hex")
+  return `ses_${digest.slice(0, 26)}`
+}
 
 const finite = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined

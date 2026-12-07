@@ -100,7 +100,7 @@ const sseChunksFor = (firstText: string) => {
   return [
     `{"choices":[{"delta":{"content":"Hello"}}]}`,
     `{"choices":[{"delta":{"content":" world"}}]}`,
-    `{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`,
+    `{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":3}}}`,
   ]
 }
 
@@ -389,8 +389,10 @@ const run = async (): Promise<void> => {
   const usageOk =
     usagePart !== undefined &&
     JSON.parse(Buffer.from(usagePart.data).toString()).prompt_tokens === 5 &&
-    JSON.parse(Buffer.from(usagePart.data).toString()).completion_tokens === 2
-  console.log("usage data part:", usageOk ? "prompt=5 completion=2 ok" : usagePart ? "WRONG PAYLOAD" : "MISSING")
+    JSON.parse(Buffer.from(usagePart.data).toString()).completion_tokens === 2 &&
+    JSON.parse(Buffer.from(usagePart.data).toString()).total_tokens === 7 &&
+    JSON.parse(Buffer.from(usagePart.data).toString()).prompt_tokens_details?.cached_tokens === 3
+  console.log("usage data part:", usageOk ? "prompt=5 completion=2 total=7 cached=3 ok" : usagePart ? "WRONG PAYLOAD" : "MISSING")
 
   // Reasoning: deltas must stream as ThinkingParts, then a done marker before text.
   const reasonParts: unknown[] = []
@@ -677,8 +679,12 @@ const run = async (): Promise<void> => {
     path.join(pluginDir, "hang.js"),
     'export default async () => ({ "chat.headers": () => new Promise(() => {}) })',
   )
-  const configApp = http.createServer((_req, res) => {
+  const configApp = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" })
+    if (req.url === "/global/health") {
+      res.end(JSON.stringify({ healthy: true, version: "9.9.9" }))
+      return
+    }
     res.end(
       JSON.stringify({
         plugin: [
@@ -715,6 +721,12 @@ const run = async (): Promise<void> => {
     hookedBody.temperature === 0.3,
     "| hung hook skipped after timeout",
     hookElapsed >= 1_900 && hookElapsed < 5_000,
+    "| opencode user agent",
+    lastRequestHeaders["user-agent"]?.startsWith("opencode/9.9.9"),
+    "| session headers",
+    lastRequestHeaders["x-session-affinity"] === hookedBody.prompt_cache_key &&
+      lastRequestHeaders["x-session-id"] === hookedBody.prompt_cache_key &&
+      lastRequestHeaders["x-opencode-session-id"] === hookedBody.prompt_cache_key,
   )
   const untrusted = await ChatHooks.load({ url: `http://127.0.0.1:${configPort}`, password: "" }, () => false)
   const untrustedProvider = new OpenCodeProvider(runtime, async () => untrusted)

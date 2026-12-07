@@ -39,7 +39,7 @@ suite("chat hooks", () => {
       [],
       async (url) => {
         const extras = await (await load(url)).run(model, [message("hi")], { base: true }, { topP: 0.9 })
-        assert.deepEqual(extras.headers, { x: "1", y: "2" })
+        assert.deepEqual({ x: extras.headers.x, y: extras.headers.y }, { x: "1", y: "2" })
         assert.deepEqual(extras.options, { base: true, k: "v" })
         assert.deepEqual(extras.generation, { temperature: 0.3, topP: 0.9, topK: undefined, maxOutputTokens: undefined })
       },
@@ -64,12 +64,29 @@ suite("chat hooks", () => {
     )
   })
 
+  test("sends the headers opencode itself sends: session affinity and its user agent", async () => {
+    const server = await serve({ plugin: [], version: "1.2.3" })
+    try {
+      const hooks = await load(server.url)
+      const { headers } = await hooks.run(info(ref({ headers: { "x-coding-tool": "t" } })), [message("hi")], {})
+      assert.match(headers["x-session-affinity"], /^ses_[0-9a-f]{26}$/)
+      assert.equal(headers["X-Session-Id"], headers["x-session-affinity"])
+      assert.equal(headers["x-opencode-session-id"], headers["x-session-affinity"])
+      assert.equal(headers["x-coding-tool"], "t")
+      assert.equal(headers["User-Agent"], "opencode/1.2.3")
+    } finally {
+      server.close()
+    }
+  })
+
   test("drops non-string headers", async () => {
     await withPlugins(
       { "h.js": 'export default async () => ({ "chat.headers": async (_i, o) => { o.headers.ok = "1"; o.headers.bad = 2 } })' },
       [],
       async (url) => {
-        assert.deepEqual((await (await load(url)).run(model, [message("hi")], {})).headers, { ok: "1" })
+        const headers = (await (await load(url)).run(model, [message("hi")], {})).headers
+        assert.equal(headers.ok, "1")
+        assert.equal(headers.bad, undefined)
       },
     )
   })
@@ -98,7 +115,7 @@ suite("chat hooks", () => {
       ["some-npm-plugin@1.0.0", "file:///nowhere/plugin.ts", "file:///nowhere/missing.js"],
       async (url) => {
         const hooks = await load(url, () => true, (line) => logs.push(line))
-        assert.deepEqual((await hooks.run(model, [message("hi")], {})).headers, { ok: "1" })
+        assert.equal((await hooks.run(model, [message("hi")], {})).headers.ok, "1")
       },
     )
     assert.ok(logs.some((line) => line.includes("broken.js") && line.includes("boom")), logs.join("\n"))
@@ -113,7 +130,7 @@ suite("chat hooks", () => {
       [],
       async (url) => {
         const hooks = await load(url, () => false, (line) => logs.push(line))
-        assert.deepEqual((await hooks.run(model, [message("hi")], {})).headers, {})
+        assert.equal((await hooks.run(model, [message("hi")], {})).headers.w, undefined)
       },
     )
     assert.ok(logs.some((line) => line.includes("untrusted")))
@@ -131,7 +148,7 @@ suite("chat hooks", () => {
       async (url) => {
         const started = Date.now()
         const extras = await (await load(url)).run(model, [message("hi")], {})
-        assert.deepEqual(extras.headers, { ok: "1" })
+        assert.equal(extras.headers.ok, "1")
         assert.ok(Date.now() - started < 6_000)
       },
     )
