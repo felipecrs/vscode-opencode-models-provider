@@ -7,7 +7,7 @@ import { modelIdSignature } from "./discovery"
 import { toChatError, toChatErrorFromEvent } from "./errors"
 import { resolveOpenAiOAuth } from "./oauth"
 import type { ChatHooks } from "./plugins"
-import { buildRequest, mergedModelOptions } from "./request"
+import { buildRequest, requestOptions } from "./request"
 
 const isRecord = (value: unknown): value is Record<string, any> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -194,7 +194,7 @@ export class OpenCodeProvider implements vscode.LanguageModelChatProvider<OpenCo
         const extras = await hooks?.run(
           model,
           messages,
-          structuredClone(mergedModelOptions(model.opencode, options.modelConfiguration) ?? {}),
+          structuredClone(requestOptions(model.opencode, options.modelConfiguration, messages) ?? {}),
           options.modelOptions,
         )
         const request = buildRequest(model, messages, options, oauth, extras)

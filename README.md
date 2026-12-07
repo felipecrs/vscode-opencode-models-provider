@@ -50,6 +50,20 @@ Then open Chat and pick a model from the `opencode` provider.
 
 Status bar: `opencode: N models` when working, `opencode: no models` when the server has no supported models, `opencode: retrying` while the server is starting or dead.
 
+## Tests
+
+```sh
+mise exec -- bun run smoke       # fake servers, no VS Code
+mise exec -- bun run test        # unit and integration tests in a VS Code host
+mise exec -- bun run test:live   # real requests through your own opencode setup
+```
+
+`test` and `test:live` download VS Code once into `.vscode-test/`. Set `VSCODE_TEST_EXECUTABLE` to an installed VS Code to skip that.
+
+The live suite checks, against whichever model you choose: the reported context window, a short answer, usage and cached-token reporting, prompt-cache reuse for a shared prefix, and a long reasoning request at the strongest effort. Each step prints a `LIVE {...}` line with timings and token usage, and the run writes `out/live-report.json`. It sends real requests, so it only runs with `OPENCODE_LIVE=1`.
+
+Configure it with environment variables or a gitignored `.env.live` file; `.env.live.example` lists every setting, including the model to use (`OPENCODE_LIVE_MODEL`), the effort and a repeat count for hunting intermittent failures. Nothing about a model, URL or provider is hardcoded.
+
 ## Server state notifications
 
 When the server dies, an Error chat-input notification appears with a `Restart server` action; a recovery banner shows once when it comes back and dismisses itself on the next message. This needs the `chatInputNotification` proposed API, added to `~/.vscode/argv.json` (restart VS Code afterwards):

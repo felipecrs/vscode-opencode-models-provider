@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import * as vscode from "vscode"
-import { buildRequest } from "../src/request"
+import { buildRequest, requestOptions } from "../src/request"
 import { info, message, ref } from "./helpers"
 
 const options = { toolMode: vscode.LanguageModelChatToolMode.Auto } as vscode.ProvideLanguageModelChatResponseOptions
@@ -47,5 +47,20 @@ suite("request building with plugin hooks", () => {
     const request = build(ref({ modelOptions: { reasoningEffort: "high" } }))
     assert.equal(request.http, undefined)
     assert.deepEqual(request.providerOptions, { openai: { reasoningEffort: "high" } })
+  })
+
+  test("adds opencode's session cache key for openai-family providers", () => {
+    const messages = [message("a"), message("b")]
+    const key = (r: ReturnType<typeof ref>, cfg?: Record<string, unknown>) =>
+      requestOptions(r, cfg, messages)?.promptCacheKey
+    assert.match(key(ref({ npm: "@ai-sdk/openai" })), /^ses_[0-9a-f]{26}$/)
+    assert.equal(key(ref({ npm: "@ai-sdk/openai", modelOptions: { setCacheKey: false } })), undefined)
+    assert.equal(key(ref({ npm: "@ai-sdk/anthropic" })), undefined)
+    assert.match(key(ref({ npm: "@ai-sdk/openai-compatible", modelOptions: { setCacheKey: true } })), /^ses_/)
+  })
+
+  test("sends the cache key of an openai-compatible model even without plugins", () => {
+    const request = build(ref({ modelOptions: { setCacheKey: true } }))
+    assert.match(String((request.http?.body as { prompt_cache_key?: string }).prompt_cache_key), /^ses_[0-9a-f]{26}$/)
   })
 })

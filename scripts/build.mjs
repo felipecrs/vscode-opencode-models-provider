@@ -52,7 +52,7 @@ const common = {
 await Bun.build({ ...common, entrypoints: ["src/extension.ts"], root: "src" })
 console.log(`bundled out/extension.js using @opencode-ai/llm sources from ${sourceRoot}`)
 
-const testFiles = [...new Bun.Glob("test/*.test.ts").scanSync({ cwd: "." })].sort()
+const testFiles = [...new Bun.Glob("test/**/*.test.ts").scanSync({ cwd: "." })].sort()
 if (testFiles.length > 0) {
   await Bun.build({ ...common, entrypoints: testFiles, root: "test" })
   console.log(`bundled ${testFiles.length} test file(s) to out/`)

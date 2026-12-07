@@ -199,6 +199,23 @@ const deepMerge = (base: Record<string, any>, patch: Record<string, any>): Recor
   return result
 }
 
+// opencode's ProviderTransform.options: these providers cache by a key derived
+// from the session unless the model sets `setCacheKey: false`; any other
+// provider opts in with `setCacheKey: true`.
+const SESSION_CACHE_KEY_NPMS = new Set(["@ai-sdk/openai", "@ai-sdk/azure", "@ai-sdk/xai"])
+
+/** Model options for a request: effort variant merged in, plus opencode's session cache key. */
+export function requestOptions(
+  ref: OpenCodeModelRef,
+  configuration: Record<string, unknown> | undefined,
+  messages: readonly vscode.LanguageModelChatRequestMessage[],
+): Record<string, any> | undefined {
+  const merged = mergedModelOptions(ref, configuration)
+  if (merged?.setCacheKey === false) return merged
+  if (!SESSION_CACHE_KEY_NPMS.has(ref.npm) && merged?.setCacheKey !== true) return merged
+  return { ...merged, promptCacheKey: sessionIdFor(messages) }
+}
+
 /** Model options with the selected effort variant merged over the config ones. */
 export function mergedModelOptions(
   ref: OpenCodeModelRef,
@@ -323,14 +340,14 @@ export function buildRequest(
       : options.toolMode === vscode.LanguageModelChatToolMode.Required
         ? "required"
         : "auto"
-  const hooked = extras?.options ?? mergedModelOptions(model.opencode, options.modelConfiguration)
+  const hooked = extras?.options ?? requestOptions(model.opencode, options.modelConfiguration, messages)
   let modelOptions = hooked !== undefined && Object.keys(hooked).length > 0 ? hooked : undefined
   // The chat-completions protocol has no prompt cache key option: the key a
   // plugin sets rides the raw body, as the AI SDK's openai-compatible does.
-  const cacheKey = modelOptions?.prompt_cache_key
+  const cacheKey = modelOptions?.prompt_cache_key ?? modelOptions?.promptCacheKey
   let cacheKeyOverlay: Record<string, unknown> | undefined
   if (typeof cacheKey === "string" && isChatFamily(model.opencode)) {
-    const { prompt_cache_key: _taken, ...rest } = modelOptions!
+    const { prompt_cache_key: _snake, promptCacheKey: _camel, ...rest } = modelOptions!
     modelOptions = Object.keys(rest).length > 0 ? rest : undefined
     cacheKeyOverlay = { prompt_cache_key: cacheKey }
   }
