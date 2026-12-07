@@ -6,7 +6,8 @@ import type { OpenCodeModelInfo } from "./discovery"
 import { modelIdSignature } from "./discovery"
 import { toChatError, toChatErrorFromEvent } from "./errors"
 import { resolveOpenAiOAuth } from "./oauth"
-import { buildRequest } from "./request"
+import type { ChatHooks } from "./plugins"
+import { buildRequest, mergedModelOptions } from "./request"
 
 const isRecord = (value: unknown): value is Record<string, any> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -49,13 +50,18 @@ const streamResponse = (
 ): Promise<void> =>
   new Promise<void>((resolve, reject) => {
     let thinkingActive = false
+    let finished = false
+    let produced = false
     const handleEvent = (event: LLMEvent): Effect.Effect<void, Error> => {
       if (LLMEvent.is.textDelta(event)) {
         if (thinkingActive) {
           thinkingActive = false
           if (ThinkingPart) progress.report(new ThinkingPart("", "", { vscode_reasoning_done: true }))
         }
-        if (event.text !== "") progress.report(new vscode.LanguageModelTextPart(event.text))
+        if (event.text !== "") {
+          produced = true
+          progress.report(new vscode.LanguageModelTextPart(event.text))
+        }
         return Effect.void
       }
       if (LLMEvent.is.reasoningDelta(event) && ThinkingPart) {
@@ -68,6 +74,7 @@ const streamResponse = (
           thinkingActive = false
           if (ThinkingPart) progress.report(new ThinkingPart("", "", { vscode_reasoning_done: true }))
         }
+        produced = true
         progress.report(
           new vscode.LanguageModelToolCallPart(event.id, event.name, isRecord(event.input) ? event.input : {}),
         )
@@ -80,6 +87,18 @@ const streamResponse = (
       // feeds it to the token/credit hover, which otherwise shows zeros for
       // every extension-provided model.
       if (LLMEvent.is.stepFinish(event) || LLMEvent.is.finish(event)) {
+        if (LLMEvent.is.finish(event)) {
+          finished = true
+          // Hitting the output cap after text is normal; an answer that never
+          // started means reasoning consumed the whole output budget.
+          if (event.reason === "length" && !produced) {
+            return Effect.fail(
+              toChatError(
+                new Error("The model used its whole output token limit before answering (reasoning too long). Try a lower effort."),
+              ),
+            )
+          }
+        }
         if (event.usage !== undefined) {
           progress.report(
             vscode.LanguageModelDataPart.json(
@@ -112,6 +131,11 @@ const streamResponse = (
       tokenListener.dispose()
       if (Exit.isFailure(exit) && !cancelled) {
         reject(toChatError(Cause.squash(exit.cause)))
+      } else if (!cancelled && !finished && !produced) {
+        // An empty stream with no finish event was cut off upstream (gateway
+        // or proxy timeout, dropped connection); resolving silently makes VS
+        // Code report a vague "response interrupted".
+        reject(toChatError(new Error("The model stream closed before any answer arrived (no finish event). The connection was likely dropped or timed out upstream.")))
       } else {
         resolve()
       }
@@ -127,7 +151,10 @@ export class OpenCodeProvider implements vscode.LanguageModelChatProvider<OpenCo
   private models: OpenCodeModelInfo[] = []
   private readonly changeEmitter = new vscode.EventEmitter<void>()
 
-  constructor(private readonly runtime: LLMRuntime) {}
+  constructor(
+    private readonly runtime: LLMRuntime,
+    private readonly chatHooks?: () => Promise<ChatHooks>,
+  ) {}
 
   /** Returns true when the set of served model ids changed. */
   setModels(models: OpenCodeModelInfo[]): boolean {
@@ -161,7 +188,14 @@ export class OpenCodeProvider implements vscode.LanguageModelChatProvider<OpenCo
       // build, mirroring opencode's codex auth loader.
       try {
         const oauth = model.opencode.oauth === true ? await resolveOpenAiOAuth() : undefined
-        const request = buildRequest(model, messages, options, oauth)
+        const hooks = await this.chatHooks?.().catch(() => undefined)
+        const extras = await hooks?.run(
+          model,
+          messages,
+          structuredClone(mergedModelOptions(model.opencode, options.modelConfiguration) ?? {}),
+          options.modelOptions,
+        )
+        const request = buildRequest(model, messages, options, oauth, extras)
         return await streamResponse(this.runtime, request, progress, token)
       } catch (error) {
         throw toChatError(error)

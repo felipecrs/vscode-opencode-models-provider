@@ -18,6 +18,7 @@ import * as XAI from "@opencode-ai/llm/providers/xai"
 import { Auth } from "@opencode-ai/llm/route"
 import type { OpenCodeModelInfo, OpenCodeModelRef } from "./discovery"
 import type { OAuthOverrides } from "./oauth"
+import type { HookExtras } from "./plugins"
 
 const isRecord = (value: unknown): value is Record<string, any> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -99,6 +100,8 @@ const generation = (modelOptions: { readonly [name: string]: any } | undefined) 
 
 // --- provider routing ------------------------------------------------------------
 
+const nonEmpty = <T extends object>(value: T): T | undefined => (Object.keys(value).length > 0 ? value : undefined)
+
 const asString = (value: unknown): string | undefined =>
   typeof value === "string" && value !== "" ? value : undefined
 
@@ -118,7 +121,7 @@ const asStringRecord = (value: unknown): Record<string, string> | undefined => {
  * the opencode config does not provide. Pre-resolved OAuth credentials (see
  * provider.ts) win over the placeholder key from the discovery payload.
  */
-function dispatch(ref: OpenCodeModelRef, oauth?: OAuthOverrides): Model {
+function dispatch(ref: OpenCodeModelRef, oauth?: OAuthOverrides, hookHeaders?: Record<string, string>): Model {
   // Keyless models must send no Authorization header, but `apiKey: undefined`
   // fails the auth layer pre-flight. Route through `Auth.none` (a header
   // passthrough), like opencode's runtime which only sets a key when the
@@ -130,12 +133,7 @@ function dispatch(ref: OpenCodeModelRef, oauth?: OAuthOverrides): Model {
         ? { auth: Auth.none }
         : { apiKey: ref.apiKey }),
     baseURL: oauth?.baseURL ?? (baseURL || undefined),
-    headers:
-      oauth !== undefined
-        ? { ...ref.headers, ...oauth.headers }
-        : Object.keys(ref.headers).length > 0
-          ? ref.headers
-          : undefined,
+    headers: nonEmpty({ ...ref.headers, ...hookHeaders, ...oauth?.headers }),
     limits: { context: ref.context, output: ref.output },
   })
   switch (ref.npm) {
@@ -190,7 +188,7 @@ const deepMerge = (base: Record<string, any>, patch: Record<string, any>): Recor
 }
 
 /** Model options with the selected effort variant merged over the config ones. */
-function mergedModelOptions(
+export function mergedModelOptions(
   ref: OpenCodeModelRef,
   configuration: Record<string, unknown> | undefined,
 ): Record<string, any> | undefined {
@@ -211,6 +209,11 @@ function mergedModelOptions(
 const OPENAI_REASONING_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh"])
 const REASONING_EFFORTS = new Set([...OPENAI_REASONING_EFFORTS, "max"])
 
+const isChatFamily = (ref: OpenCodeModelRef): boolean =>
+  ref.npm === "@ai-sdk/openai-compatible" ||
+  ref.npm === "@openrouter/ai-sdk-provider" ||
+  (ref.npm === "@ai-sdk/azure" && asBoolean(ref.providerOptions.useCompletionUrls) === true)
+
 /**
  * Raw body overlay for reasoning efforts those protocols reject at pre-flight
  * ("max" is the only one today) yet the upstream APIs accept on the wire. The
@@ -227,10 +230,7 @@ function effortBodyOverlay(
   if (typeof effort !== "string" || !REASONING_EFFORTS.has(effort) || OPENAI_REASONING_EFFORTS.has(effort)) {
     return undefined
   }
-  const chatFamily =
-    ref.npm === "@ai-sdk/openai-compatible" ||
-    ref.npm === "@openrouter/ai-sdk-provider" ||
-    (ref.npm === "@ai-sdk/azure" && asBoolean(ref.providerOptions.useCompletionUrls) === true)
+  const chatFamily = isChatFamily(ref)
   switch (ref.npm) {
     case "@ai-sdk/openai":
     case "@ai-sdk/xai":
@@ -275,6 +275,7 @@ export function buildRequest(
   messages: readonly vscode.LanguageModelChatRequestMessage[],
   options: vscode.ProvideLanguageModelChatResponseOptions,
   oauth?: OAuthOverrides,
+  extras?: HookExtras,
 ): LLMRequest {
   const toolNames = new Map<string, string>()
   // VS Code delivers tool results as parts of a user-role message, but every
@@ -310,15 +311,26 @@ export function buildRequest(
       : options.toolMode === vscode.LanguageModelChatToolMode.Required
         ? "required"
         : "auto"
-  const modelOptions = mergedModelOptions(model.opencode, options.modelConfiguration)
-  const bodyOverlay = effortBodyOverlay(model.opencode, modelOptions)
+  const hooked = extras?.options ?? mergedModelOptions(model.opencode, options.modelConfiguration)
+  let modelOptions = hooked !== undefined && Object.keys(hooked).length > 0 ? hooked : undefined
+  // The chat-completions protocol has no prompt cache key option: the key a
+  // plugin sets rides the raw body, as the AI SDK's openai-compatible does.
+  const cacheKey = modelOptions?.prompt_cache_key
+  let cacheKeyOverlay: Record<string, unknown> | undefined
+  if (typeof cacheKey === "string" && isChatFamily(model.opencode)) {
+    const { prompt_cache_key: _taken, ...rest } = modelOptions!
+    modelOptions = Object.keys(rest).length > 0 ? rest : undefined
+    cacheKeyOverlay = { prompt_cache_key: cacheKey }
+  }
+  const effortOverlay = effortBodyOverlay(model.opencode, modelOptions)
+  const bodyOverlay = effortOverlay || cacheKeyOverlay ? { ...effortOverlay, ...cacheKeyOverlay } : undefined
   return LLM.request({
-    model: dispatch(model.opencode, oauth),
+    model: dispatch(model.opencode, oauth, extras?.headers),
     messages: converted,
     tools: toolList,
     toolChoice,
-    generation: generation(options.modelOptions),
-    providerOptions: providerOptionsFor(model.opencode, modelOptions, bodyOverlay),
+    generation: generation(extras?.generation ?? options.modelOptions),
+    providerOptions: providerOptionsFor(model.opencode, modelOptions, effortOverlay),
     ...(bodyOverlay !== undefined ? { http: { body: bodyOverlay } } : {}),
   })
 }

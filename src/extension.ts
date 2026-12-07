@@ -1,3 +1,4 @@
+import * as path from "node:path"
 import * as vscode from "vscode"
 import { Layer, ManagedRuntime } from "effect"
 import { LLMClient } from "@opencode-ai/llm"
@@ -6,6 +7,7 @@ import type { LLMClientService } from "@opencode-ai/llm"
 import { fetchModels, type OpenCodeModelInfo } from "./discovery"
 import { OpenCodeProvider, type LLMRuntime } from "./provider"
 import { setOAuthDefaults } from "./oauth"
+import { ChatHooks } from "./plugins"
 import { ManagedServer } from "./server"
 
 const POLL_INTERVAL_MS = 60_000
@@ -34,6 +36,33 @@ let notification: InputNotification | undefined
 let serverUp: boolean | undefined
 let pollAbort: vscode.CancellationTokenSource | undefined
 let server: ManagedServer | undefined
+let chatHooks: { key: string; hooks: Promise<ChatHooks> } | undefined
+let output: vscode.OutputChannel | undefined
+
+const insideWorkspace = (file: string): boolean =>
+  (vscode.workspace.workspaceFolders ?? []).some((folder) => {
+    const relative = path.relative(folder.uri.fsPath, file)
+    return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)
+  })
+
+/** Cached per server run (keyed by its address, which changes on respawn); a failed load is retried. */
+const loadChatHooks = async (): Promise<ChatHooks> => {
+  if (server === undefined) throw new Error("opencode server manager is disposed")
+  const config = await server.ensure()
+  const key = `${config.url}\n${config.password}`
+  if (chatHooks?.key === key) return chatHooks.hooks
+  const hooks = ChatHooks.load(
+    config,
+    (file) => vscode.workspace.isTrusted || !insideWorkspace(file),
+    (message) => output?.appendLine(message),
+  )
+  const entry = { key, hooks }
+  chatHooks = entry
+  hooks.catch(() => {
+    if (chatHooks === entry) chatHooks = undefined
+  })
+  return hooks
+}
 
 const setStatus = (text: string): void => {
   if (!statusBarItem) return
@@ -142,7 +171,8 @@ const startPolling = (): void => {
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   runtime = await ManagedRuntime.make(LLMClient.layer.pipe(Layer.provide(fetchLayer)))
-  provider = new OpenCodeProvider(runtime)
+  // Loaded once per server run: a restart or refresh reloads the plugins too.
+  provider = new OpenCodeProvider(runtime, () => loadChatHooks())
 
   // The API signature is non-generic while our provider is typed per model,
   // so this single cast bridges the two declarations.
@@ -155,6 +185,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   context.subscriptions.push(
     vscode.commands.registerCommand("opencodeModelsProvider.refresh", async () => {
+      chatHooks = undefined
       const outcome = await updateModels()
       if (outcome.error !== undefined) {
         vscode.window.showErrorMessage(`opencode: ${outcome.error.message}`)
@@ -167,6 +198,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     vscode.commands.registerCommand("opencodeModelsProvider.restartServer", async () => {
       server?.restart()
+      chatHooks = undefined
       const outcome = await updateModels()
       if (outcome.error !== undefined) {
         vscode.window.showErrorMessage(`opencode: ${outcome.error.message}`)
@@ -184,6 +216,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   } catch {
     notification = undefined
   }
+
+  output = vscode.window.createOutputChannel("opencode Models Provider")
+  context.subscriptions.push(output)
 
   server = new ManagedServer()
   context.subscriptions.push(server)

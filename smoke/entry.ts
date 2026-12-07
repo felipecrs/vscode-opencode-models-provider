@@ -6,7 +6,9 @@ import { Layer, ManagedRuntime } from "effect"
 import { LLMClient } from "@opencode-ai/llm"
 import { fetchLayer } from "@opencode-ai/llm/route"
 import * as vscode from "vscode"
+import { pathToFileURL } from "node:url"
 import { OpenCodeProvider } from "../src/provider"
+import { ChatHooks } from "../src/plugins"
 import { OAUTH_DUMMY_KEY, setOAuthDefaults, clearOAuthDefaults } from "../src/oauth"
 import type { OAuthOptions } from "../src/oauth"
 import { LanguageModelThinkingPart } from "./vscode-stub"
@@ -29,6 +31,7 @@ const REF: OpenCodeModelRef = {
   modelOptions: { temperature: 0.2 },
   providerOptions: {},
   variants: {},
+  hookModel: {},
 }
 
 const REF_WITH_VARIANTS: OpenCodeModelRef = {
@@ -73,6 +76,11 @@ let keylessAuthHeader: string | boolean | undefined = "unset"
 
 const sseChunksFor = (firstText: string) => {
   if (firstText === "fail") return undefined
+  if (firstText === "empty") return []
+  if (firstText === "length-empty") return [`{"choices":[{"delta":{},"finish_reason":"length"}]}`]
+  if (firstText === "length-text") {
+    return [`{"choices":[{"delta":{"content":"cut"}}]}`, `{"choices":[{"delta":{},"finish_reason":"length"}]}`]
+  }
   if (firstText === "reason") {
     return [
       `{"choices":[{"delta":{"reasoning_content":"thinking "}}]}`,
@@ -123,11 +131,14 @@ const keylessApp = http.createServer((req, res) => {
   })
 })
 
+let lastRequestHeaders: http.IncomingHttpHeaders = {}
+
 const app = http.createServer((req, res) => {
   let body = ""
   req.on("data", (data) => (body += data))
   req.on("end", () => {
     lastRequestBody = body
+    lastRequestHeaders = req.headers
     if (req.headers.authorization !== "Bearer sk-test") {
       res.writeHead(401)
       res.end("bad auth")
@@ -502,6 +513,7 @@ const run = async (): Promise<void> => {
     modelOptions: {},
     providerOptions: {},
     variants: { max: { reasoningEffort: "max" } },
+    hookModel: {},
   }
   const OAUTH_INFO: OpenCodeModelInfo = {
     ...INFO,
@@ -627,6 +639,96 @@ const run = async (): Promise<void> => {
     )
     .then(() => "resolved", (error: Error) => `rejected: ${error.message}`)
   console.log("cancellation:", cancelOutcome, "| interrupted requests:", stallRequests === 1)
+
+  const outcomeFor = (prompt: string): PromiseLike<string> =>
+    provider
+      .provideLanguageModelChatResponse(
+        INFO,
+        [userMessage(prompt)],
+        { toolMode: vscode.LanguageModelChatToolMode.Auto },
+        { report: () => {} } as never,
+        { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) } as never,
+      )
+      .then(() => "resolved", () => "rejected")
+  console.log(
+    "silent stream endings: empty",
+    await outcomeFor("empty"),
+    "| length without answer",
+    await outcomeFor("length-empty"),
+    "| length after text",
+    await outcomeFor("length-text"),
+  )
+
+  // --- opencode plugin hooks (chat.headers, chat.params) ------------------------
+  const pluginDir = await fs.mkdtemp(path.join(os.tmpdir(), "oc-plugins-"))
+  await fs.writeFile(
+    path.join(pluginDir, "headers.js"),
+    'export const H = async () => ({ "chat.headers": async (_i, o) => { o.headers["x-gateway-user-id"] = "smoke-user" } })',
+  )
+  await fs.writeFile(
+    path.join(pluginDir, "cache.js"),
+    'export default async () => ({ "chat.params": async (i, o) => { o.options.prompt_cache_key = i.sessionID } })',
+  )
+  await fs.writeFile(
+    path.join(pluginDir, "params.js"),
+    'export default async () => ({ "chat.params": async (_i, o) => { o.temperature = 0.3 } })',
+  )
+  await fs.writeFile(
+    path.join(pluginDir, "hang.js"),
+    'export default async () => ({ "chat.headers": () => new Promise(() => {}) })',
+  )
+  const configApp = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" })
+    res.end(
+      JSON.stringify({
+        plugin: [
+          pathToFileURL(path.join(pluginDir, "headers.js")).href,
+          pathToFileURL(path.join(pluginDir, "cache.js")).href,
+          pathToFileURL(path.join(pluginDir, "params.js")).href,
+          pathToFileURL(path.join(pluginDir, "hang.js")).href,
+          "some-npm-plugin@1.0.0",
+          pathToFileURL(path.join(pluginDir, "missing.js")).href,
+        ],
+      }),
+    )
+  })
+  await new Promise<void>((resolve) => configApp.listen(0, "127.0.0.1", resolve))
+  const configPort = (configApp.address() as { port: number }).port
+  const hooks = await ChatHooks.load({ url: `http://127.0.0.1:${configPort}`, password: "" })
+  const hooked = new OpenCodeProvider(runtime, async () => hooks)
+  const hookStart = Date.now()
+  await hooked.provideLanguageModelChatResponse(
+    INFO,
+    [userMessage("hello")],
+    { toolMode: vscode.LanguageModelChatToolMode.Auto },
+    { report: () => {} } as never,
+    { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) } as never,
+  )
+  const hookElapsed = Date.now() - hookStart
+  const hookedBody = JSON.parse(lastRequestBody) as { prompt_cache_key?: string; temperature?: number }
+  console.log(
+    "plugin hooks: header",
+    lastRequestHeaders["x-gateway-user-id"] === "smoke-user",
+    "| cache key",
+    /^ses_[0-9a-f]{26}$/.test(hookedBody.prompt_cache_key ?? ""),
+    "| temperature from plugin",
+    hookedBody.temperature === 0.3,
+    "| hung hook skipped after timeout",
+    hookElapsed >= 1_900 && hookElapsed < 5_000,
+  )
+  const untrusted = await ChatHooks.load({ url: `http://127.0.0.1:${configPort}`, password: "" }, () => false)
+  const untrustedProvider = new OpenCodeProvider(runtime, async () => untrusted)
+  lastRequestHeaders = {}
+  await untrustedProvider.provideLanguageModelChatResponse(
+    INFO,
+    [userMessage("hello")],
+    { toolMode: vscode.LanguageModelChatToolMode.Auto },
+    { report: () => {} } as never,
+    { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) } as never,
+  )
+  console.log("untrusted plugins skipped:", lastRequestHeaders["x-gateway-user-id"] === undefined)
+  configApp.close()
+  await fs.rm(pluginDir, { recursive: true, force: true })
 
   app.close()
   tokenApp.close()

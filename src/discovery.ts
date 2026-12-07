@@ -54,6 +54,8 @@ export interface OpenCodeModelRef {
    * key = preset name, value = option overrides to merge into a request.
    */
   readonly variants: Readonly<Record<string, Readonly<Record<string, any>>>>
+  /** The server's model record, handed to opencode plugin hooks as `input.model`. */
+  readonly hookModel: Record<string, any>
 }
 
 /** A model entry as surfaced to VS Code, carrying its opencode dispatch data. */
@@ -196,6 +198,7 @@ export async function fetchModels(server: ServerConfig): Promise<OpenCodeModelIn
         modelOptions: isRecord(model.options) ? model.options : {},
         providerOptions,
         variants,
+        hookModel: { ...model, id: model.id ?? modelID, providerID },
       }
       const capabilities = isRecord(model.capabilities) ? model.capabilities : {}
       models.push({
@@ -203,7 +206,8 @@ export async function fetchModels(server: ServerConfig): Promise<OpenCodeModelIn
         name: String(name),
         family: typeof model.family === "string" && model.family !== "" ? model.family : providerID,
         version: typeof model.release_date === "string" && model.release_date !== "" ? model.release_date : "1",
-        maxInputTokens: context,
+        // opencode's limit.context is the whole window; VS Code adds the output budget on top.
+        maxInputTokens: context > output ? context - output : context,
         maxOutputTokens: output,
         capabilities: {
           imageInput: capabilities.attachment === true,
