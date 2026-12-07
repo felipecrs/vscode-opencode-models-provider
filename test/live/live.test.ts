@@ -92,9 +92,10 @@ suite("live", function () {
 
   suiteTeardown(() => {
     server?.dispose()
-    if (report.length > 0) {
-      fs.mkdirSync(path.resolve(__dirname, ".."), { recursive: true })
-      fs.writeFileSync(path.resolve(__dirname, "../live-report.json"), JSON.stringify(report, null, 2))
+    const root = vscode.extensions.getExtension("local.opencode-models-provider")?.extensionPath
+    if (report.length > 0 && root !== undefined) {
+      fs.mkdirSync(path.join(root, "out"), { recursive: true })
+      fs.writeFileSync(path.join(root, "out", "live-report.json"), JSON.stringify(report, null, 2))
     }
   })
 
